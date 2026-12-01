@@ -700,7 +700,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js"></script>
 <script>
 // ══ CONFIGURACIÓN ══
-const GAS_URL = 'https://script.google.com/macros/s/AKfycbzjnrcoyrAzvMYew9WOpFE66KTXOhlMyf5A0c6c-iz6s9AeM4EgV_WLoIQKUv1NB4SxfA/exec';
+const GAS_URL = 'https://script.google.com/macros/s/AKfycbzYPB7AfjarKgeS9LozMcGsRaw30NTQB0fBceoR8-Fv9jP0Cu8FniivKJh3s_kRk3DB/exec';
 const APP_PIN  = '0901';
 const ADMIN_USER = 'Dreamon2026';
 const ADMIN_PASS = 'Trival@2026*';
@@ -2003,30 +2003,28 @@ async function iaConsultar() {
 
   try {
     const contexto = iaConstruirContexto();
-    const prompt = `Eres un asistente de control de producción para Dreamon Noble Group, fábrica de sofás en Bello, Antioquia, Colombia. Responde SIEMPRE en español, de forma concisa (máximo 5 líneas). Sin saludos. Si mencionas órdenes usa el número exacto. Si no tienes el dato, dilo.\n\nDATOS ACTUALES:\n${contexto}\n\nPREGUNTA: ${pregunta}`;
 
-    const KEY = 'AIzaSyDqkaN-HMg3gW18frQGRkPO0snMjd8pWlc';
-    const URL_G = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-8b:generateContent?key=${KEY}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
 
-    const r = await fetch(URL_G, {
+    const r = await fetch(GAS_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 400, temperature: 0.2 }
-      })
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ action: 'askIA', pregunta, contexto }),
+      signal: ctrl.signal
     });
+    clearTimeout(timer);
     const res = await r.json();
     document.getElementById(loadId)?.remove();
 
-    if (res.error) throw new Error(res.error.message);
-    const txt = res.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    if (res.error) throw new Error(res.error);
+    const txt = res.respuesta || '';
     if (!txt) throw new Error('sin respuesta');
     msgs.innerHTML += `<div class="ia-msg-bot">${txt.replace(/\n/g,'<br>')}</div>`;
 
   } catch(e) {
     document.getElementById(loadId)?.remove();
-    // Fallback al motor local
+    // Fallback al motor local si GAS o Gemini fallan
     const local = iaResponderLocal(pregunta);
     msgs.innerHTML += `<div class="ia-msg-bot">${local}</div>`;
   }
