@@ -684,7 +684,7 @@
 // ══ CONFIGURACIÓN ══
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbzjnrcoyrAzvMYew9WOpFE66KTXOhlMyf5A0c6c-iz6s9AeM4EgV_WLoIQKUv1NB4SxfA/exec';
 const APP_PIN  = '0901';
-const ADMIN_USER = 'Dreamon2026';
+const ADMIN_USER = 'Carlos Zapata';
 const ADMIN_PASS = 'Trival@2026*';
 
 // Logo Dreamon Noble Group SAS (base64)
@@ -1697,85 +1697,257 @@ function indPendientesHtml() {
 
 // ── Gráfica donut SVG ────────────────────────────────
 // ══ IA CHAT ══════════════════════════════════════════
-function iaConstruirContexto() {
-  const mapProd = {}, mapEmp = {}, mapDesp = {};
-  indDataProd.forEach(o => { const k = (o.c[0]||'').trim(); if (k) mapProd[k] = (mapProd[k]||0) + 1; });
-  indDataEmp.forEach(o  => { const k = (o.c[0]||'').trim(); if (k) mapEmp[k]  = (mapEmp[k] ||0) + 1; });
-  indDataDesp.forEach(o => { const k = (o.c[0]||'').trim(); if (k) mapDesp[k] = (mapDesp[k]||0) + 1; });
-
-  let totalPed = 0, pendProd = 0, pendEmp = 0, pendDesp = 0;
-  const sinEmpacar = [], sinDespachar = [];
-
-  indDataPed.forEach(o => {
-    const doc  = (o.c[1]||'').trim();
-    const cant = Number(o.c[6]) || 0;
-    totalPed += cant;
-    const prod = mapProd[doc] || 0;
-    const emp  = mapEmp[doc]  || 0;
-    const desp = mapDesp[doc] || 0;
-    const pP = Math.max(0, cant - prod);
-    const pE = Math.max(0, prod - emp);
-    const pD = Math.max(0, emp  - desp);
-    pendProd += pP;
-    pendEmp  += pE;
-    pendDesp += pD;
-    if (pE > 0) sinEmpacar.push(`${doc} (${pE} ud)`);
-    if (pD > 0) sinDespachar.push(`${doc} (${pD} ud)`);
-  });
-
-  // Operarios con más registros
-  const porOp = {};
-  indDataProd.forEach(o => { const k = (o.c[3]||'Sin asignar').trim(); porOp[k] = (porOp[k]||0) + 1; });
-  const topOp = Object.entries(porOp).sort((a,b)=>b[1]-a[1]).slice(0,5)
-    .map(([op,n]) => `${op}: ${n} uds`).join(', ');
-
-  // Referencias más producidas
-  const porRef = {};
-  indDataProd.forEach(o => { const k = (o.c[2]||'Sin producto').trim(); porRef[k] = (porRef[k]||0) + 1; });
-  const topRef = Object.entries(porRef).sort((a,b)=>b[1]-a[1]).slice(0,5)
-    .map(([r,n]) => `${r}: ${n}`).join(', ');
-
-  return `RESUMEN GENERAL:
-- Total pedidos en Odoo: ${indDataPed.length} órdenes / ${totalPed} unidades
-- Total producidos (histórico): ${indDataProd.length}
-- Total empacados (histórico): ${indDataEmp.length}
-- Total despachados (histórico): ${indDataDesp.length}
-- Pendiente por producir: ${pendProd} unidades
-- Producidos sin empacar: ${pendEmp} unidades (${sinEmpacar.slice(0,10).join(', ')}${sinEmpacar.length>10?' y más...':''})
-- Empacados sin despachar: ${pendDesp} unidades (${sinDespachar.slice(0,10).join(', ')}${sinDespachar.length>10?' y más...':''})
-TOP OPERARIOS (histórico): ${topOp || 'Sin datos'}
-TOP PRODUCTOS PRODUCIDOS: ${topRef || 'Sin datos'}`;
+// ── Escape HTML para mostrar texto del usuario ───────────────────────────────
+function escHtml(s) {
+  return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-async function iaConsultar() {
+// ── Motor de consulta local (sin API externa) ────────────────────────────────
+function iaResponderLocal(pregunta) {
+  // Normalizar: minúsculas + sin tildes
+  const norm = s => (s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim();
+  const q = norm(pregunta);
+
+  // Mapas de cruce docOrigen → cantidad registrada
+  const mapProd = {}, mapEmp = {}, mapDesp = {};
+  indDataProd.forEach(o => { const k=(o.c[0]||'').trim(); if(k) mapProd[k]=(mapProd[k]||0)+1; });
+  indDataEmp.forEach(o  => { const k=(o.c[0]||'').trim(); if(k) mapEmp[k] =(mapEmp[k] ||0)+1; });
+  indDataDesp.forEach(o => { const k=(o.c[0]||'').trim(); if(k) mapDesp[k]=(mapDesp[k]||0)+1; });
+
+  // Fecha de hoy e inicio de semana (formato YYYY-MM-DD usado en los datos)
+  const hoy = new Date();
+  const pad = n => String(n).padStart(2,'0');
+  const fechaHoy = `${hoy.getFullYear()}-${pad(hoy.getMonth()+1)}-${pad(hoy.getDate())}`;
+  const ini = new Date(hoy); ini.setDate(ini.getDate()-ini.getDay());
+  const fechaIniSemana = `${ini.getFullYear()}-${pad(ini.getMonth()+1)}-${pad(ini.getDate())}`;
+
+  const esFiltroHoy    = /\bhoy\b/.test(q);
+  const esFiltroSemana = /esta semana|semana/.test(q) && !esFiltroHoy;
+  function okFecha(f){ if(esFiltroHoy) return f===fechaHoy; if(esFiltroSemana) return f>=fechaIniSemana; return true; }
+
+  // Palabras clave de producto (eliminar stopwords y verbos de intent)
+  const stopWords = new Set(['cuantos','cuantas','cuanto','cuanta','tengo','hay','tiene',
+    'pendiente','pendientes','por','producir','empacar','empaques','empacados','despachar',
+    'despachados','sin','de','la','el','los','las','en','a','se','ha','han','producido',
+    'empacado','esta','semana','hoy','mes','total','resumen','ordenes','pedidos','productos',
+    'unidades','operario','operarios','transportadora','transportadoras','quien','quienes',
+    'mas','menos','cuales','cual','que','como','cuando','donde','me','mi','para','con',
+    'son','fue','fueron','hay','vamos','van','registros','registro']);
+  const palabrasProd = q.split(/\s+/).filter(p => p.length > 2 && !stopWords.has(p));
+
+  // ¿Las palabras filtro coinciden con el texto del producto?
+  function matchProd(textoProducto) {
+    if (!palabrasProd.length) return true;
+    const t = norm(textoProducto);
+    return palabrasProd.some(p => t.includes(p));
+  }
+
+  // ── INTENT: pendiente por producir ──────────────────────────────────────
+  if (/pendiente.*producir|sin producir|falta.*producir|por producir/.test(q)) {
+    let total = 0;
+    const docs = [];
+    indDataPed.forEach(o => {
+      const doc  = (o.c[1]||'').trim();
+      const cant = Number(o.c[6]) || 0;
+      const texProd = (o.c[5]||'') + ' ' + (o.c[4]||'');
+      if (!matchProd(texProd)) return;
+      const pend = Math.max(0, cant - (mapProd[doc]||0));
+      if (pend > 0) { total += pend; docs.push({ doc, pend, nombre: o.c[5]||doc }); }
+    });
+    if (!total) {
+      return palabrasProd.length
+        ? `✅ No hay unidades de <b>"${palabrasProd.join(' ')}"</b> pendientes por producir.`
+        : '✅ No hay unidades pendientes por producir.';
+    }
+    const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+    let r = `📋 Pendientes por producir${filtro}: <b>${total} unidades</b> en ${docs.length} orden(es).`;
+    if (docs.length <= 8) r += '<br>' + docs.map(d=>`&nbsp;• ${d.doc}: ${d.pend} ud`).join('<br>');
+    return r;
+  }
+
+  // ── INTENT: pendiente por empacar ───────────────────────────────────────
+  if (/sin empacar|pendiente.*empacar|falta.*empacar|por empacar/.test(q)) {
+    let total = 0;
+    const docs = [];
+    indDataPed.forEach(o => {
+      const doc  = (o.c[1]||'').trim();
+      const texProd = (o.c[5]||'') + ' ' + (o.c[4]||'');
+      if (!matchProd(texProd)) return;
+      const pend = Math.max(0, (mapProd[doc]||0) - (mapEmp[doc]||0));
+      if (pend > 0) { total += pend; docs.push({ doc, pend }); }
+    });
+    if (!total) {
+      return palabrasProd.length
+        ? `✅ No hay unidades de <b>"${palabrasProd.join(' ')}"</b> pendientes por empacar.`
+        : '✅ No hay unidades pendientes por empacar.';
+    }
+    const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+    let r = `📦 Pendientes por empacar${filtro}: <b>${total} unidades</b> en ${docs.length} orden(es).`;
+    if (docs.length <= 8) r += '<br>' + docs.map(d=>`&nbsp;• ${d.doc}: ${d.pend} ud`).join('<br>');
+    return r;
+  }
+
+  // ── INTENT: pendiente por despachar ─────────────────────────────────────
+  if (/sin despachar|pendiente.*despacho|falta.*despachar|por despachar/.test(q)) {
+    let total = 0;
+    const docs = [];
+    indDataPed.forEach(o => {
+      const doc  = (o.c[1]||'').trim();
+      const texProd = (o.c[5]||'') + ' ' + (o.c[4]||'');
+      if (!matchProd(texProd)) return;
+      const pend = Math.max(0, (mapEmp[doc]||0) - (mapDesp[doc]||0));
+      if (pend > 0) { total += pend; docs.push({ doc, pend }); }
+    });
+    if (!total) {
+      const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+      return `✅ No hay unidades${filtro} pendientes por despachar.`;
+    }
+    const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+    let r = `🚚 Pendientes por despachar${filtro}: <b>${total} unidades</b> en ${docs.length} orden(es).`;
+    if (docs.length <= 8) r += '<br>' + docs.map(d=>`&nbsp;• ${d.doc}: ${d.pend} ud`).join('<br>');
+    return r;
+  }
+
+  // ── INTENT: producidos (con filtro de fecha / producto / operario) ───────
+  if (/cuanto.*produj|cuantos.*produj|se produj|han produc|total.*produc|produc.*hoy|produc.*semana/.test(q)) {
+    let total = 0;
+    indDataProd.forEach(o => {
+      if (!okFecha(o.c[5])) return;
+      const texProd = (o.c[2]||'') + ' ' + (o.c[1]||'');
+      const texOp   = o.c[3]||'';
+      if (!matchProd(texProd + ' ' + texOp)) return;
+      total++;
+    });
+    const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+    const cuando = esFiltroHoy ? ' hoy' : esFiltroSemana ? ' esta semana' : '';
+    return `🏭 Unidades producidas${filtro}${cuando}: <b>${total}</b>`;
+  }
+
+  // ── INTENT: empacados ────────────────────────────────────────────────────
+  if (/cuanto.*empac|cuantos.*empac|se empac|han empac|total.*empac/.test(q)) {
+    let total = 0;
+    indDataEmp.forEach(o => {
+      if (!okFecha(o.c[4])) return;
+      if (!matchProd((o.c[2]||'') + ' ' + (o.c[1]||''))) return;
+      total++;
+    });
+    const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+    const cuando = esFiltroHoy ? ' hoy' : esFiltroSemana ? ' esta semana' : '';
+    return `📦 Unidades empacadas${filtro}${cuando}: <b>${total}</b>`;
+  }
+
+  // ── INTENT: despachados ──────────────────────────────────────────────────
+  if (/cuanto.*despach|cuantos.*despach|se despach|han despach|total.*despach/.test(q)) {
+    let total = 0;
+    indDataDesp.forEach(o => {
+      if (!okFecha(o.c[5])) return;
+      if (!matchProd((o.c[2]||'') + ' ' + (o.c[1]||''))) return;
+      total++;
+    });
+    const filtro = palabrasProd.length ? ` de <b>"${palabrasProd.join(' ')}"</b>` : '';
+    const cuando = esFiltroHoy ? ' hoy' : esFiltroSemana ? ' esta semana' : '';
+    return `🚚 Unidades despachadas${filtro}${cuando}: <b>${total}</b>`;
+  }
+
+  // ── INTENT: por operario ─────────────────────────────────────────────────
+  if (/operario|quien.*produj|produj.*mas|mas.*produj|ranking.*operario/.test(q)) {
+    const porOp = {};
+    indDataProd.forEach(o => {
+      if (!okFecha(o.c[5])) return;
+      const texProd = (o.c[2]||'') + ' ' + (o.c[1]||'');
+      if (!matchProd(texProd)) return;
+      const op = (o.c[3]||'Sin asignar').trim();
+      porOp[op] = (porOp[op]||0) + 1;
+    });
+    const sorted = Object.entries(porOp).sort((a,b)=>b[1]-a[1]);
+    if (!sorted.length) return '⚠️ No se encontraron registros de producción con ese filtro.';
+    const cuando = esFiltroHoy ? ' hoy' : esFiltroSemana ? ' esta semana' : '';
+    const filtro = palabrasProd.length ? ` — ${palabrasProd.join(' ')}` : '';
+    let r = `👷 Producción por operario${cuando}${filtro}:<br>`;
+    r += sorted.map(([op,n],i)=>`${['🥇','🥈','🥉'][i]||'&nbsp;•'} ${op}: <b>${n}</b> uds`).join('<br>');
+    return r;
+  }
+
+  // ── INTENT: por transportadora ───────────────────────────────────────────
+  if (/transportadora|lyt|servientrega|coordinadora|interrapidisimo|envio|guia/.test(q)) {
+    const porT = {};
+    indDataDesp.forEach(o => {
+      if (!okFecha(o.c[5])) return;
+      const t = (o.c[4]||'Sin transportadora').trim();
+      porT[t] = (porT[t]||0) + 1;
+    });
+    const sorted = Object.entries(porT).sort((a,b)=>b[1]-a[1]);
+    if (!sorted.length) return '⚠️ No hay despachos registrados con ese filtro.';
+    const cuando = esFiltroHoy ? ' hoy' : esFiltroSemana ? ' esta semana' : '';
+    let r = `🚚 Envíos por transportadora${cuando}:<br>`;
+    r += sorted.map(([t,n])=>`&nbsp;• ${t}: <b>${n}</b> envíos`).join('<br>');
+    return r;
+  }
+
+  // ── INTENT: resumen general / estado ────────────────────────────────────
+  if (/resumen|estado general|como vamos|como esta|total pedidos|cuantos pedidos|cuantas ordenes/.test(q)) {
+    let totalUds=0, pProd=0, pEmp=0, pDesp=0;
+    indDataPed.forEach(o=>{
+      const doc=(o.c[1]||'').trim(), cant=Number(o.c[6])||0;
+      totalUds+=cant;
+      pProd+=Math.max(0,cant-(mapProd[doc]||0));
+      pEmp +=Math.max(0,(mapProd[doc]||0)-(mapEmp[doc]||0));
+      pDesp+=Math.max(0,(mapEmp[doc]||0)-(mapDesp[doc]||0));
+    });
+    return `📊 <b>Resumen general</b><br>`+
+      `&nbsp;• Pedidos activos: ${indDataPed.length} órdenes / ${totalUds} uds<br>`+
+      `&nbsp;• Producidos (histórico): ${indDataProd.length}<br>`+
+      `&nbsp;• Empacados (histórico): ${indDataEmp.length}<br>`+
+      `&nbsp;• Despachados (histórico): ${indDataDesp.length}<br>`+
+      `⏳ <b>Pendientes:</b><br>`+
+      `&nbsp;• Por producir: <b>${pProd}</b> uds<br>`+
+      `&nbsp;• Por empacar: <b>${pEmp}</b> uds<br>`+
+      `&nbsp;• Por despachar: <b>${pDesp}</b> uds`;
+  }
+
+  // ── BÚSQUEDA LIBRE por producto (si quedan palabras útiles) ─────────────
+  if (palabrasProd.length > 0) {
+    let pend=0, prod=0, emp=0, desp=0, ordenes=0;
+    indDataPed.forEach(o=>{
+      const doc=(o.c[1]||'').trim(), cant=Number(o.c[6])||0;
+      if (!matchProd((o.c[5]||'')+(o.c[4]||''))) return;
+      ordenes++;
+      pend+=Math.max(0,cant-(mapProd[doc]||0));
+      prod+=mapProd[doc]||0;
+      emp +=mapEmp[doc] ||0;
+      desp+=mapDesp[doc]||0;
+    });
+    if (ordenes > 0) {
+      return `🔍 <b>"${palabrasProd.join(' ')}"</b> — ${ordenes} orden(es):<br>`+
+        `&nbsp;• Producidos: ${prod}<br>`+
+        `&nbsp;• Empacados: ${emp}<br>`+
+        `&nbsp;• Despachados: ${desp}<br>`+
+        `&nbsp;• Pendientes por producir: <b>${pend}</b>`;
+    }
+  }
+
+  // ── Ayuda ────────────────────────────────────────────────────────────────
+  return `❓ No entendí la pregunta. Intenta algo como:<br>`+
+    `&nbsp;• <i>¿Cuántos combos de tarima pendientes por producir?</i><br>`+
+    `&nbsp;• <i>¿Cuánto se produjo hoy?</i><br>`+
+    `&nbsp;• <i>¿Quién produjo más esta semana?</i><br>`+
+    `&nbsp;• <i>¿Cuántos sin empacar?</i><br>`+
+    `&nbsp;• <i>Resumen general</i>`;
+}
+
+function iaConsultar() {
   const input = document.getElementById('ia-input');
   const pregunta = input.value.trim();
   if (!pregunta) return;
 
   const msgs = document.getElementById('ia-msgs');
-  // Mostrar pregunta del usuario
-  msgs.innerHTML += `<div class="ia-msg-user">${pregunta}</div>`;
+  msgs.innerHTML += `<div class="ia-msg-user">${escHtml(pregunta)}</div>`;
   input.value = '';
-  // Mostrar indicador de carga
-  const loadId = 'ia-load-' + Date.now();
-  msgs.innerHTML += `<div class="ia-msg-loading" id="${loadId}">Consultando IA…</div>`;
   msgs.scrollTop = msgs.scrollHeight;
 
-  try {
-    const contexto = iaConstruirContexto();
-    const r = await fetch(GAS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ action: 'askIA', pregunta, contexto })
-    });
-    const res = await r.json();
-    document.getElementById(loadId)?.remove();
-    const respuesta = res.respuesta || res.error || 'Sin respuesta';
-    msgs.innerHTML += `<div class="ia-msg-bot">${respuesta.replace(/\n/g,'<br>')}</div>`;
-  } catch(e) {
-    document.getElementById(loadId)?.remove();
-    msgs.innerHTML += `<div class="ia-msg-bot">❌ Error de conexión. Intenta de nuevo.</div>`;
-  }
+  // Respuesta local — instantánea, sin red
+  const respuesta = iaResponderLocal(pregunta);
+  msgs.innerHTML += `<div class="ia-msg-bot">${respuesta}</div>`;
   msgs.scrollTop = msgs.scrollHeight;
 }
 
