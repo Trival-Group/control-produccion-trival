@@ -268,6 +268,18 @@
     align-self: flex-start; color: var(--gris);
     font-size: 12px; padding: 6px 10px; font-style: italic;
   }
+  #ia-chips {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 4px;
+  }
+  .ia-chip {
+    background: #f0f4fa; border: 1px solid #dde4ed; border-radius: 16px;
+    padding: 5px 11px; font-size: 12px; color: var(--azul); cursor: pointer;
+    font-family: inherit; transition: background .15s;
+  }
+  .ia-chip:hover { background: #e2eaf5; }
+  .ia-msg-loading {
+    color: #90a3b8; font-size: 13px; font-style: italic; padding: 4px 0;
+  }
   #ia-input-row { display: flex; gap: 8px; }
   #ia-input {
     flex: 1; border: 1px solid #dde4ed; border-radius: 10px;
@@ -652,7 +664,13 @@
     <div id="ia-chat-wrap">
       <div class="ia-chat-title">🤖 Consulta con IA</div>
       <div id="ia-msgs">
-        <div class="ia-msg-bot">Hola, soy tu asistente de producción. Puedes preguntarme sobre pedidos, producción, empaque o despacho.</div>
+        <div class="ia-msg-bot">Hola, soy tu asistente de producción. Pregúntame sobre pedidos, operarios, envíos o el estado general.</div>
+      </div>
+      <div id="ia-chips">
+        <button class="ia-chip" onclick="iaChip('¿Resumen general?')">Resumen general</button>
+        <button class="ia-chip" onclick="iaChip('¿Qué falta por producir?')">Sin producir</button>
+        <button class="ia-chip" onclick="iaChip('¿Qué falta por empacar?')">Sin empacar</button>
+        <button class="ia-chip" onclick="iaChip('¿Quién produjo más esta semana?')">Top operarios</button>
       </div>
       <div id="ia-input-row">
         <input id="ia-input" type="text" placeholder="Escribe tu pregunta…" onkeydown="if(event.key==='Enter') iaConsultar()">
@@ -1935,7 +1953,43 @@ function iaResponderLocal(pregunta) {
     `&nbsp;• <i>Resumen general</i>`;
 }
 
-function iaConsultar() {
+// ── Contexto de datos para Gemini ────────────────────────────────────────────
+function iaConstruirContexto() {
+  const mapProd = {}, mapEmp = {}, mapDesp = {};
+  indDataProd.forEach(o => { const k=(o.c[0]||'').trim(); if(k) mapProd[k]=(mapProd[k]||0)+1; });
+  indDataEmp.forEach(o  => { const k=(o.c[0]||'').trim(); if(k) mapEmp[k] =(mapEmp[k] ||0)+1; });
+  indDataDesp.forEach(o => { const k=(o.c[0]||'').trim(); if(k) mapDesp[k]=(mapDesp[k]||0)+1; });
+
+  let totalUds=0, pProd=0, pEmp=0, pDesp=0;
+  const sinProd=[], sinEmp=[], sinDesp=[];
+  indDataPed.forEach(o => {
+    const doc=(o.c[1]||'').trim(), cant=Number(o.c[6])||0, prod=o.c[5]||'';
+    totalUds+=cant;
+    const pp=Math.max(0,cant-(mapProd[doc]||0));
+    const pe=Math.max(0,(mapProd[doc]||0)-(mapEmp[doc]||0));
+    const pd=Math.max(0,(mapEmp[doc]||0)-(mapDesp[doc]||0));
+    pProd+=pp; pEmp+=pe; pDesp+=pd;
+    if(pp>0) sinProd.push(`${doc} ${prod} (${pp} ud)`);
+    if(pe>0) sinEmp.push(`${doc} (${pe} ud)`);
+    if(pd>0) sinDesp.push(`${doc} (${pd} ud)`);
+  });
+  const porOp={};
+  indDataProd.forEach(o => { const k=(o.c[3]||'Sin asignar').trim(); porOp[k]=(porOp[k]||0)+1; });
+  const topOp=Object.entries(porOp).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([op,n])=>`${op}: ${n} uds`).join(', ');
+  const porRef={};
+  indDataProd.forEach(o => { const k=(o.c[2]||'').trim(); porRef[k]=(porRef[k]||0)+1; });
+  const topRef=Object.entries(porRef).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([r,n])=>`${r}: ${n}`).join(', ');
+
+  return `RESUMEN: ${indDataPed.length} pedidos / ${totalUds} uds | Producidos: ${indDataProd.length} | Empacados: ${indDataEmp.length} | Despachados: ${indDataDesp.length}
+PENDIENTES: por producir ${pProd} uds | por empacar ${pEmp} uds | por despachar ${pDesp} uds
+SIN PRODUCIR (primeros 15): ${sinProd.slice(0,15).join(' | ')||'ninguno'}
+SIN EMPACAR (primeros 10): ${sinEmp.slice(0,10).join(' | ')||'ninguno'}
+SIN DESPACHAR (primeros 10): ${sinDesp.slice(0,10).join(' | ')||'ninguno'}
+TOP OPERARIOS: ${topOp||'Sin datos'}
+TOP PRODUCTOS: ${topRef||'Sin datos'}`;
+}
+
+async function iaConsultar() {
   const input = document.getElementById('ia-input');
   const pregunta = input.value.trim();
   if (!pregunta) return;
@@ -1943,12 +1997,45 @@ function iaConsultar() {
   const msgs = document.getElementById('ia-msgs');
   msgs.innerHTML += `<div class="ia-msg-user">${escHtml(pregunta)}</div>`;
   input.value = '';
+  const loadId = 'ia-load-' + Date.now();
+  msgs.innerHTML += `<div class="ia-msg-loading" id="${loadId}">Pensando…</div>`;
   msgs.scrollTop = msgs.scrollHeight;
 
-  // Respuesta local — instantánea, sin red
-  const respuesta = iaResponderLocal(pregunta);
-  msgs.innerHTML += `<div class="ia-msg-bot">${respuesta}</div>`;
+  try {
+    const contexto = iaConstruirContexto();
+    const prompt = `Eres un asistente de control de producción para Dreamon Noble Group, fábrica de sofás en Bello, Antioquia, Colombia. Responde SIEMPRE en español, de forma concisa (máximo 5 líneas). Sin saludos. Si mencionas órdenes usa el número exacto. Si no tienes el dato, dilo.\n\nDATOS ACTUALES:\n${contexto}\n\nPREGUNTA: ${pregunta}`;
+
+    const KEY = 'AIzaSyDqkaN-HMg3gW18frQGRkPO0snMjd8pWlc';
+    const URL_G = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-8b:generateContent?key=${KEY}`;
+
+    const r = await fetch(URL_G, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens: 400, temperature: 0.2 }
+      })
+    });
+    const res = await r.json();
+    document.getElementById(loadId)?.remove();
+
+    if (res.error) throw new Error(res.error.message);
+    const txt = res.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    if (!txt) throw new Error('sin respuesta');
+    msgs.innerHTML += `<div class="ia-msg-bot">${txt.replace(/\n/g,'<br>')}</div>`;
+
+  } catch(e) {
+    document.getElementById(loadId)?.remove();
+    // Fallback al motor local
+    const local = iaResponderLocal(pregunta);
+    msgs.innerHTML += `<div class="ia-msg-bot">${local}</div>`;
+  }
   msgs.scrollTop = msgs.scrollHeight;
+}
+
+function iaChip(texto) {
+  document.getElementById('ia-input').value = texto;
+  iaConsultar();
 }
 
 function indDonut(data, colores) {
