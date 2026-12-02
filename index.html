@@ -1980,13 +1980,36 @@ function iaConstruirContexto() {
   indDataProd.forEach(o => { const k=(o.c[2]||'').trim(); porRef[k]=(porRef[k]||0)+1; });
   const topRef=Object.entries(porRef).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([r,n])=>`${r}: ${n}`).join(', ');
 
+  // Catálogo de productos pendientes agrupado por nombre/descripción
+  const porProd={};
+  indDataPed.forEach(o => {
+    const doc=(o.c[1]||'').trim(), sku=(o.c[4]||'').trim(), desc=(o.c[5]||'').trim(), cant=Number(o.c[6])||0;
+    const clave=desc||sku||doc;
+    if(!clave) return;
+    if(!porProd[clave]) porProd[clave]={sku, totalPed:0, pendProd:0, pendEmp:0, pendDesp:0};
+    porProd[clave].totalPed+=cant;
+    const pp=Math.max(0,cant-(mapProd[doc]||0));
+    const pe=Math.max(0,(mapProd[doc]||0)-(mapEmp[doc]||0));
+    const pd=Math.max(0,(mapEmp[doc]||0)-(mapDesp[doc]||0));
+    porProd[clave].pendProd+=pp;
+    porProd[clave].pendEmp+=pe;
+    porProd[clave].pendDesp+=pd;
+  });
+  const catalogoProd=Object.entries(porProd)
+    .filter(([,v])=>v.pendProd>0||v.pendEmp>0||v.pendDesp>0)
+    .sort((a,b)=>b[1].pendProd-a[1].pendProd)
+    .map(([desc,v])=>`${desc}${v.sku?' (SKU:'+v.sku+')':''}: pedido ${v.totalPed}, falta producir ${v.pendProd}, falta empacar ${v.pendEmp}, falta despachar ${v.pendDesp}`)
+    .join('\n');
+
   return `RESUMEN: ${indDataPed.length} pedidos / ${totalUds} uds | Producidos: ${indDataProd.length} | Empacados: ${indDataEmp.length} | Despachados: ${indDataDesp.length}
 PENDIENTES: por producir ${pProd} uds | por empacar ${pEmp} uds | por despachar ${pDesp} uds
 SIN PRODUCIR (primeros 15): ${sinProd.slice(0,15).join(' | ')||'ninguno'}
 SIN EMPACAR (primeros 10): ${sinEmp.slice(0,10).join(' | ')||'ninguno'}
 SIN DESPACHAR (primeros 10): ${sinDesp.slice(0,10).join(' | ')||'ninguno'}
 TOP OPERARIOS: ${topOp||'Sin datos'}
-TOP PRODUCTOS: ${topRef||'Sin datos'}`;
+TOP PRODUCTOS PRODUCIDOS: ${topRef||'Sin datos'}
+CATÁLOGO PRODUCTOS CON PENDIENTES:
+${catalogoProd||'Sin pendientes'}`;
 }
 
 async function iaConsultar() {
